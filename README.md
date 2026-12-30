@@ -2,10 +2,7 @@
 
 A modernized file manager for the original Xbox, with improved USB flash drive compatibility and write speeds. Modeled after XBMC4Gamers, with many QoL improvements.
 
-| | |
-|---|---|
-| ![The list of drives](docs/drives.png) | ![Copying a folder](docs/copying.png) |
-| ![The text editor](docs/editor.png) | ![Warning about a critical file](docs/warning.png) |
+<img src="docs/drives.png" alt="Screen1" width="400">
 
 ## Features
 
