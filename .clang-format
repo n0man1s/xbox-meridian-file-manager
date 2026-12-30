@@ -1,0 +1,42 @@
+# The style of src/ and tests/. src/ui/font_data.cpp is generated, and third_party/ keeps the style of its authors.
+# clang-format -i $(git ls-files 'src/*.cpp' 'src/*.h' 'tests/*.cpp' 'tests/*.h' | grep -v font_data)
+#
+# It cannot set blank lines. A blank line follows each if, loop and switch, and separates the steps of a function. Only
+# tests that belong together and leave in the same way ("if (...) return ...;") stand below each other without one.
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 120
+AccessModifierOffset: -4
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+  SplitEmptyFunction: false
+PointerAlignment: Left
+AlignAfterOpenBracket: Align
+AllowShortBlocksOnASingleLine: Empty
+BreakConstructorInitializers: BeforeColon
+ConstructorInitializerIndentWidth: 4
+SpaceAfterTemplateKeyword: true
+AlwaysBreakTemplateDeclarations: Yes
+FixNamespaceComments: true
+SortIncludes: Never
+AlignTrailingComments:
+  Kind: Leave
+SpacesBeforeTrailingComments: 1
+ReflowComments: false
+BreakStringLiterals: false
+NamespaceIndentation: None
+AllowShortCaseLabelsOnASingleLine: true
+AlignConsecutiveShortCaseStatements:
+  Enabled: true
+AllowShortFunctionsOnASingleLine: InlineOnly
+AlignConsecutiveMacros: None
+Cpp11BracedListStyle: true
+PenaltyReturnTypeOnItsOwnLine: 1000
+PenaltyBreakAssignment: 100
+SpaceBeforeCpp11BracedList: false
+BreakBeforeBinaryOperators: NonAssignment
+AlignOperands: AlignAfterOperator
+AlignEscapedNewlines: Left
+AlwaysBreakBeforeMultilineStrings: true
+PackConstructorInitializers: NextLine

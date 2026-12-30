@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Plays through every command of the user interface. See ui_test.cpp for the words.
+# At the start E: is an empty hard drive and USB1: holds Games/halo.xbe,
+# Games/data/level.bin and notes.txt. run.sh checks what is on USB1: at the end.
+# USB2: is plugged in later. It has a partition table and NTFS.
+
+notice                                              # says that USB1: is ready
+wait quiet shot:drives
+
+# There is no folder above the list of drives, so B asks whether to leave.
+B title:Exit shot:exit-with-b B
+Right B title:Exit B Left
+
+# Plugs in a drive that takes its time, and tries to open it too early.
+plug:USB2: notice shot:getting-ready
+Down Down A shot:not-ready notice A
+wait notice                                         # for as long as it takes
+ready:USB2: notice shot:ready A shot:opened B
+wait quiet
+unplug:USB2: quiet
+
+# Two at once, one of which takes much longer. The second is ready first and gets the row above, and the cursor
+# goes there with it. The notice tells about that one first, and then goes on waiting for the other.
+plug:USB2: plug:USB3: Down Down shot:two-getting-ready ready:USB3: A shot:first-of-two White text:Go_to_drives B B
+notice wait notice shot:second-of-two ready:USB2: notice wait quiet
+unplug:USB3: quiet unplug:USB2: Up
+White shot:drives-menu B
+Down A                                              # USB1: in the left panel
+Right A                                             # E: in the right panel
+
+# Copies Games to E:, twice. The second time it replaces every file.
+Left Down White shot:menu A shot:confirm A
+White A A Down Down Down shot:conflict
+
+# Plugs in a drive in the middle of that, which has to wait and then becomes ready while folders are shown.
+plug:USB2: shot:waiting notice A
+ready:USB2: notice shot:ready-in-folder
+
+# The menu names the target of a copy, however long the name of that drive is. Goes back to E: afterwards.
+Right Down White shot:menu-to-the-left B Up
+White Up Up A Down Down A Left White shot:menu-long-name B
+unplug:USB2: quiet Right A Left
+
+# Renames E:\Games to Gam, after giving up the first time.
+Right Down White Down Down A
+X X X typed:Ga| Black A typed:Ga| Black White Right Down shot:keyboard B
+White Down Down A X X Start
+
+# Holding a button on the keyboard repeats typing, erasing and moving. 340 ms are enough for one repetition.
+# The A that has chosen Rename does not type, however long it is held.
+White Down Down hold:A:1000 shot:held-from-menu hold:X:340 Start exists:E:/G
+
+# A name has up to 42 letters. Types two spaces with Y and two with the key, and erases them again.
+White Down Down A X hold:A:4000 shot:longest-name X X hold:Y:340 X X Up Up Right Right Right hold:A:340 X X Start
+exists:E:/QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ
+White Down Down A Up Up Left Left hold:A:4000 shot:erased Right A title:Rename B     # Done needs a name
+
+# When A and Down are held together, A types in every row, but does not press Done at the end.
+White Down Down A Left hold:A+Down:700 title:Rename B exists:E:/QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ
+
+# Shift and the symbols do not repeat, whichever way they are pressed. Types "Gam".
+White Down Down A hold:X:4000 hold:LS:340 White hold:White:340 hold:Black:340 Black
+Down hold:Right:340 hold:Right:340 A Down Down Left Left Left hold:A:340 Up Up Left A
+Down hold:Right:340 hold:Right:340 hold:Right:340 A Start
+
+# Launches a program there after changing its mind once. That fails because there is no console.
+A Down Down A title:Launch_program text:Launch_Halo:_Combat_Evolved? shot:launch B launch:
+A A launch:E:/Gam/halo.xbe title:halo.xbe text:Cannot_launch_this_program A B
+
+# Moves Gam to USB1: and deletes Games.
+White Down A shot:move A
+Left White Down Down Down shot:delete A A
+
+# Creates the folder "q w" on USB1:, with the cursor on notes.txt.
+White Down Down Down Down shot:menu-of-text A A Y Right A Start shot:folder
+
+# Programs cannot be launched from a USB drive.
+Up A Down Down A shot:usb-program A B
+
+# Shows the size of Gam, marks everything and clears the marks.
+White text:Delete Down Down Down Down Down A shot:size A
+White Down Down Down Down Down Down A shot:marked
+White text:Delete_marked_files shot:marked-menu Down Down Down Down Down Down A
+
+# Goes to the drives and then to USB1:\q w in the right panel, which has to follow when the left
+# one renames that folder to "q". Otherwise the new folder "q" in there could not be created.
+Right White Up Up A shot:right-drives Down A Down Down A
+Left LT Down Down White Down Down A X X Start
+Right White A A Start A shot:followed
+
+# Deletes "q" on the left, so the right panel has to go back to USB1:\. Creates "q w" there again.
+Left White Down Down Down A A
+Right shot:folder-gone White A A Y Right A Start shot:folder-again
+
+# Notices that the drive is gone.
+unplug:USB1: shot:unplugged
+
+# A USB drive and a large partition of the hard drive take their time after the start. The partition gets the row above
+# the USB drive, and the cursor stays on that. Tries to open both too early.
+plug:USB2: LT Down plug:C: notice shot:partition-getting-ready A title:USB_drive A
+Up A title:C:_Xbox_HDD text:Drive_is_not_ready_yet A
+ready:USB2: unplug:USB2: wait notice ready:C: quiet
+
+# Warns before something on the drive that the Xbox starts from is changed. Just pressing A cancels that.
+A
+Down White Down A warning shot:critical-delete A exists:C:/fonts
+White Down A warning B exists:C:/fonts
+White A warning shot:critical-rename A exists:C:/fonts
+White Down A Down A gone:C:/fonts
+White Down Down Down Down A White A warning shot:critical-many A exists:C:/xboxdash.xbe exists:C:/evoxdash.xbe
+White Down Down Down Down A
+
+# A file does not become a program by its name.
+Down A title:evoxdash.xbe text:Not_an_Xbox_program A Up
+
+# Copying from there needs no warning: C:\xodash\about.txt and evoxdash.xbe go to E:, twice.
+# The second time everything is to be replaced, but evoxdash.xbe still gets a question of its own there.
+Left LT A Right A
+White Down A White A A exists:E:/about.txt exists:E:/evoxdash.xbe
+White Down A White A A Down Down Down A warning shot:critical-after-replace-all B B
+
+# Replaces C:\evoxdash.xbe (13 bytes) by the one from there (20 bytes), after giving up the first time.
+Left Down Down White A A warning shot:critical-replace B size:13:C:/evoxdash.xbe
+White A A Down Down A size:20:C:/evoxdash.xbe
+
+# Moves C:\xodash to E:. Then warns about evoxdash.xbe although an ordinary folder is the first to be deleted.
+Right White Down A warning shot:critical-move A exists:C:/xodash
+White Down A Down A gone:C:/xodash exists:E:/xodash/about.txt
+Left White Down Down Down Down Down Down Down A White Down Down A warning shot:critical-mixed A
+exists:E:/xodash exists:E:/about.txt exists:E:/evoxdash.xbe
+
+# Changes its mind about leaving, then exits from the menu.
+Back shot:exit B
+White Up shot:exit-menu A
+closed

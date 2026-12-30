@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Edits texts line by line. See ui_test.cpp for the words. run.sh makes the drives and checks the texts at the end.
+#
+# E: is a hard drive with a+b.ini and the folder Cerbios, which has cerbios.ini and readme.txt.
+# USB1: has cerbios.ini, full.cfg, large.txt, latin.xml, link.json, long.txt, menu.xml, picture.bin and settings.ini. The
+# panel shows them in this order. USB2: is a copy of it, which is write-protected. USB3: is another copy, which is plugged
+# in later.
+
+wait quiet protect:USB2:
+Down A                                              # USB1: in the left panel
+
+# settings.ini has 40 lines: "line 1 = value" and so on. Moves around in it. The ends are not connected.
+Up A footer:Line_1_of_40 line:line_1_=_value line:1 shot:editor
+Up footer:Line_1_of_40 Down Down footer:Line_3_of_40 line:line_3_=_value
+RT footer:Line_23_of_40 line:23 RT footer:Line_40_of_40 line:line_40_=_value shot:editor-end
+Down footer:Line_40_of_40 LT footer:Line_20_of_40 LT Up footer:Line_1_of_40
+B A footer:Line_1_of_40                             # closes without a question, as nothing has changed
+A Start B A footer:Line_1_of_40                     # nor has it if the keyboard is left with Done
+A X Start line:line_1_=_valu footer:Not_saved_yet Y line:line_1_=_value Back A footer:Line_1_of_40 # or if it is undone
+
+# Writes "on" instead of "value", after giving up twice: at once, and with a question if something was typed.
+A title:Line_1 shot:editor-keyboard B line:line_1_=_value
+A X X X X X B title:Line_1 text:Discard_changes? shot:editor-discard B
+B A line:line_1_=_value
+A X X X X X Left Left Left A Down Down Left Left Left A Start line:line_1_=_on
+X title:Line_1:_line_1_=_on B Start title:Line_1:_line_1_=_on B
+
+# Every command of the menu, for lines 1 to 4.
+White shot:line-menu Down Down A                    footer:Line_2_of_41 line:line_1_=_on      # copies line 1 down
+Down White Down A                                   footer:Line_3_of_42 line:line_2_=_value   # copies "line 2" up
+White Down Down Down A                              footer:Line_2_of_42 line:line_2_=_value   # moves it up
+White Down Down Down Down A                         footer:Line_3_of_42 line:line_2_=_value   # and down again
+White Down Down Down Down Down A                    footer:Line_3_of_43                       # adds a blank line above
+White Down Down Down Down Down Down A               footer:Line_4_of_44                       # and one below
+White Up Up A                                       footer:Line_4_of_43 line:line_2_=_value   # deletes that one
+hint:Undo Y footer:Line_4_of_44 hint:Redo           # undoes that,
+Y footer:Line_4_of_43 hint:Undo shot:editor-changed # and undoes the undoing. After any other change, Y means "Undo" again.
+Y hint:Redo White Up Up A footer:Line_4_of_43 hint:Undo
+
+# The last line has no line end in the file. Now the one above it goes there. The first and the last line stay where they are.
+RT RT RT White Down Down Down A                     footer:Line_42_of_43 line:line_40_=_value
+Down White Down Down Down Down A                    footer:Line_43_of_43 line:line_39_=_value
+White Up Up A footer:Line_42_of_42 line:line_40_=_value Y footer:Line_43_of_43
+LT LT LT White Down Down Down A                     footer:Line_1_of_43 line:line_1_=_on
+
+# Changes its mind about closing, then saves. After that nothing is left to save or to ask.
+B title:Close shot:editor-close B footer:Line_1_of_43 White Up A size:697:USB1:/settings.ini footer:Saved shot:editor-saved
+White Up A B footer:9_items,_2.0_MB
+
+# Undoing what has been saved is a change again, which is thrown away here.
+A A X Start line:line_1_=_o White Up A size:696:USB1:/settings.ini Y line:line_1_=_on B title:Close Down A size:696:USB1:/settings.ini
+
+# picture.bin and large.txt cannot be opened as text.
+Up White Down Down Down Down A title:Cannot_open_file text:“picture.bin”:_Not_a_text_file,_or_UTF-16_(not_supported) shot:no-text A
+LT Down Down Down A title:Cannot_open_file text:“large.txt”:_Too_large,_the_limit_is_1.0_MB_and_65536_lines shot:too-large A
+
+# full.cfg has exactly 1 MB, so nothing can be added.
+Up A White Down Down A title:Text_is_full A footer:Line_1_of_16384 A X Start footer:Not_saved_yet B Down A
+
+# The first line of latin.xml says that it is not UTF-8.
+Down Down A Down A Up Up Right Right A Up Up Up Up Right Right Right Right Right Right A Start line:<a></a>é B A
+
+# link.json: JSON is always UTF-8, even with "encoding=" somewhere in it.
+Down A A Up Up Right Right A Up Up Up Up Right Right Right Right Right Right A Start line:"url":_"?encoding=latin1"é B A
+
+# long.txt has a long line, which is scrolled sideways, but only until its end. The short one below it can still be seen
+# after that. Marks on both sides show where a line goes on.
+Down A White title:Line_1:_begin_______word1_w… B mark:› Right Right Right mark:› mark:‹ footer:‹ shot:editor-scrolled
+hold:Right:5000 line:word60 mark:‹ line:1 hold:Left:5000 line:begin hold:Right:5000 shot:editor-scrolled-to-the-end Down line:short Up shot:editor-scrolled-back
+
+# In the keyboard, Back goes to the start of the line and to its end. Writes "#" and a tab in front of it.
+A typed:word59_word60_| shot:keyboard-long-line LT LT LT typed:word59_word|60 Back typed:|begin___ shot:keyboard-start LT Back RT typed:word60_| Back
+Black Left Left Left Left A Down Down Left Left Left Left Left Left Left Left A shot:keyboard-symbols Back A typed:→| Start
+# The text has no letters beyond ASCII, so an accent is stored in the encoding of the Xbox.
+Down A Up Up Right Right A shot:keyboard-accents Up Up Up Up Right Right Right Right Right Right A A A LT RT X typed:shortéé| Start line:shortéé
+B A                                                 # saves and closes
+
+# menu.xml: in XML it is stored as UTF-8. The tab in front of the item counts as one character. Writes an accent in its place.
+Down A Down line:<item_/> A Back RT X shot:keyboard-tab
+Up Up Right Right A Up Up Up Up Right Right Right Right Right Right White A Start line:É<item_/> shot:editor-xml White Up A B
+
+# cerbios.ini can keep an Xbox from starting, so a warning comes before the first change of it, wherever it is.
+# Pressing A repeatedly without reading does not get past that. Afterwards the user is not asked again.
+LT Down A A warning shot:editor-critical A footer:Line_1_of_1 White warning A footer:Line_1_of_1
+A warning Down A title:Line_1 X X X X Start line:AVCheck_= White Up Up A footer:Line_1_of_1 line:1 White Up Up A Y line:AVCheck_= White title:Line_1:_AVCheck_= B B A size:11:USB1:/cerbios.ini
+Right A Down A Down A A warning shot:editor-critical-hard-drive Down A X X X Start B A size:17:E:/Cerbios/cerbios.ini footer:2_items,_36_B
+Down A A warning B B
+
+# FATX does not allow this name, although it has the file. So the user must not start to edit it in vain.
+B Down A A title:Read-only text:Name_not_allowed_on_this_drive._Rename_the_file_to_edit_it. shot:editor-name A B
+
+# A write-protected drive only lets the user read.
+B Down Down A Up A line:line_1_=_value footer:Read-only shot:editor-read-only A title:Read-only A White title:Read-only A Down line:line_2_=_value B
+
+# USB3: is pulled out while a text of it is open, and plugged in again.
+B plug:USB3: ready:USB3: Down A Up A A X Start line:line_1_=_valu
+unplug:USB3: White Up A title:Cannot_save_file text:Drive_was_removed._Plug_it_in_again_as_USB3:_and_save shot:editor-removed A line:line_1_=_valu
+B A title:Cannot_save_file A line:line_1_=_valu
+plug:USB3: ready:USB3: White Up A size:668:USB3:/settings.ini
+A X Start unplug:USB3: plug:USB3: ready:USB3: White Up A size:667:USB3:/settings.ini
+A X Start unplug:USB3: White Up A title:Cannot_save_file A plug:USB3: ready:USB3: White Up A size:666:USB3:/settings.ini B
+A footer:9_items,_2.0_MB size:666:USB3:/settings.ini
+# The same in the middle of saving.
+A A X Start pull:USB3::9 White Up A title:Cannot_save_file text:Drive_was_removed._Plug_it_in_again_as_USB3:_and_save A
+unplug:USB3: plug:USB3: ready:USB3: White Up A size:665:USB3:/settings.ini Y White Up A size:666:USB3:/settings.ini B
+A footer:9_items,_2.0_MB                            # The panel shows the list of drives again after one was pulled out.
+
+# A PC fills it, and makes room again.
+A A X Start line:line_1_=_v unplug:USB3: pc:fill plug:USB3: ready:USB3:
+White Up A title:Cannot_save_file text:Not_enough_space._Your_changes_are_still_in_the_editor. shot:editor-full-drive A
+unplug:USB3: pc:empty plug:USB3: ready:USB3: White Up A size:665:USB3:/settings.ini
+Y White Up A size:666:USB3:/settings.ini B A footer:9_items,_2.0_MB
+
+# The drive has an error once the old file is gone, but before the new one has its name.
+A A X Start line:line_1_=_v fail:USB3::10 White Up A title:Cannot_save_file text:its_text_is_in_“settings_(2).ini”,_maybe_without_your_last shot:editor-stranded A
+# Undoing that is a change as well, because the file is gone from the drive. Afterwards nothing is left under another name.
+unplug:USB3: plug:USB3: ready:USB3: gone:USB3:/settings.ini exists:USB3:/settings_(2).ini
+Y line:line_1_=_va footer:Not_saved_yet B title:Close A size:666:USB3:/settings.ini gone:USB3:/settings_(2).ini
+A footer:9_items,_2.0_MB
+
+# The drive is pulled out at the same moment, and a PC gives the new file its name. The drive has to be read for that.
+A A X Start line:line_1_=_v pull:USB3::11 White Up A title:Cannot_save_file text:Drive_was_removed._Plug_it_in_again_as_USB3:_and_save A
+A X Start unplug:USB3: pc:rename plug:USB3: ready:USB3: size:665:USB3:/settings.ini
+fail:USB3::0 White Up A title:Cannot_save_file text:Drive_read_or_write_error._If_the_file_is_missing_on_the_drive, A
+unplug:USB3: plug:USB3: ready:USB3: White Up A size:664:USB3:/settings.ini gone:USB3:/settings_(2).ini
+Y Y A X Start line:line_1_=_ White Up A size:663:USB3:/settings.ini B
+A footer:9_items,_2.0_MB
+
+# The drive is back, but not ready yet.
+A A X Start unplug:USB3: plug:USB3: White Up A title:Cannot_save_file text:Drive_is_not_ready_yet._Your_changes_are_still_in_the_editor. shot:editor-not-ready A ready:USB3: B Down A
+A footer:9_items,_2.0_MB
+
+# A PC changes the text while it is open here. The editor does not write over that.
+A A X Start unplug:USB3: pc:settings plug:USB3: ready:USB3:
+White Up A title:Cannot_save_file text:File_or_drive_has_changed._Nothing_was_overwritten._To shot:editor-changed-elsewhere A size:15:USB3:/settings.ini
+B Down A
+Back A
+closed

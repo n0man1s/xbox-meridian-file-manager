@@ -1,0 +1,745 @@
+--- a/libntfs-3g/attrib.c
++++ b/libntfs-3g/attrib.c
+@@ -1,6 +1,8 @@
+ /**
+  * attrib.c - Attribute handling code. Originated from the Linux-NTFS project.
+  *
++ * Changed for Meridian File Manager in December 2026, see README.md of this copy
++ *
+  * Copyright (c) 2000-2010 Anton Altaparmakov
+  * Copyright (c) 2002-2005 Richard Russon
+  * Copyright (c) 2002-2008 Szabolcs Szakacsits
+@@ -2225,7 +2227,13 @@
+ 			
+ 			s64 wpos = (rl->lcn << vol->cluster_size_bits) + ofs;
+ 			s64 wend = (rl->vcn << vol->cluster_size_bits) + ofs + to_write;
+-			u32 bsize = vol->cluster_size;
++			/*
++			 * Nobody reads what lies behind initialized_size, so
++			 * filling the last 4096 bytes is enough there. A whole
++			 * cluster can have 2 MB.
++			 */
++			u32 bsize = (wend == na->initialized_size && !compressed)
++				? min(vol->cluster_size, 4096) : vol->cluster_size;
+ 			/* Byte size needed to zero fill a cluster */
+ 			s64 rounding = ((wend + bsize - 1) & ~(s64)(bsize - 1)) - wend;
+ 			/**
+@@ -3473,7 +3481,10 @@
+ 				+ a->name_length * sizeof(ntfschar))
+ 				> le16_to_cpu(a->mapping_pairs_offset))))
+ 		    || (sle64_to_cpu(a->highest_vcn)
+-				< sle64_to_cpu(a->lowest_vcn))) {
++				< sle64_to_cpu(a->lowest_vcn)
++			/* The last cluster of an empty attribute is -1. */
++			&& !(sle64_to_cpu(a->highest_vcn) == -1
++				&& a->lowest_vcn == const_cpu_to_sle64(0)))) {
+ 			ntfs_log_error("Corrupt non resident attribute"
+ 				" 0x%x in MFT record %lld\n",
+ 				(int)le32_to_cpu(a->type),
+--- a/libntfs-3g/dir.c
++++ b/libntfs-3g/dir.c
+@@ -1,6 +1,8 @@
+ /**
+  * dir.c - Directory handling code. Originated from the Linux-NTFS project.
+  *
++ * Changed for Meridian File Manager in December 2026, see README.md of this copy
++ *
+  * Copyright (c) 2002-2005 Anton Altaparmakov
+  * Copyright (c) 2004-2005 Richard Russon
+  * Copyright (c) 2004-2008 Szabolcs Szakacsits
+@@ -586,11 +588,12 @@
+ #endif
+ 			{
+ 				/* Generate unicode name. */
+-			uname_len = ntfs_mbstoucs(cached_name, &uname);
+-			if (uname_len >= 0)
++			uname_len = ntfs_mbstoucs(const_name, &uname);
++			if (uname_len >= 0) {
+ 				inum = ntfs_inode_lookup_by_name(dir_ni,
+ 						uname, uname_len);
+-			else
++				ntfs_free(uname);
++			} else
+ 				inum = (s64)-1;
+ 		}
+ 		if (cached_name)
+@@ -2122,7 +2125,6 @@
+ 				err = errno;
+ 				ntfs_log_error("Failed to free clusters.  "
+ 						"Leaving inconsistent metadata.\n");
+-				continue;
+ 			}
+ 			ntfs_free(rl);
+ 		}
+@@ -2145,6 +2147,7 @@
+ 			err = errno;
+ 			ntfs_log_error("Failed to free extent MFT record.  "
+ 					"Leaving inconsistent metadata.\n");
++			ntfs_inode_close_or_discard(ni->extent_nis[i]);
+ 		}
+ 	}
+ 	ntfs_free(ni->extent_nis);
+@@ -2163,16 +2166,16 @@
+ 		err = errno;
+ 		ntfs_log_error("Failed to free base MFT record.  "
+ 				"Leaving inconsistent metadata.\n");
+-	}
+-	ni = NULL;
++	} else
++		ni = NULL;
+ ok:	
+ 	ntfs_inode_update_times(dir_ni, NTFS_UPDATE_MCTIME);
+ out:
+ 	if (actx)
+ 		ntfs_attr_put_search_ctx(actx);
+-	if (ntfs_inode_close(dir_ni) && !err)
++	if (ntfs_inode_close_or_discard(dir_ni) && !err)
+ 		err = errno;
+-	if (ntfs_inode_close(ni) && !err)
++	if (ntfs_inode_close_or_discard(ni) && !err)
+ 		err = errno;
+ 	if (err) {
+ 		errno = err;
+--- a/libntfs-3g/inode.c
++++ b/libntfs-3g/inode.c
+@@ -1,6 +1,8 @@
+ /**
+  * inode.c - Inode handling code. Originated from the Linux-NTFS project.
+  *
++ * Changed for Meridian File Manager in December 2026, see README.md of this copy
++ *
+  * Copyright (c) 2002-2005 Anton Altaparmakov
+  * Copyright (c) 2002-2008 Szabolcs Szakacsits
+  * Copyright (c) 2004-2007 Yura Pakhuchiy
+@@ -552,6 +554,29 @@
+ 	return (res);
+ }
+ 
++/*
++ *		Close an inode, which is freed even if it cannot be saved
++ *
++ *	Returns -1 with errno set if changes have been lost.
++ */
++
++int ntfs_inode_close_or_discard(ntfs_inode *ni)
++{
++	int err;
++	int i;
++
++	if (!ntfs_inode_close(ni))
++		return (0);
++	err = errno;
++	for (i = 0; i < ni->nr_extents; i++)
++		NInoClearDirty(ni->extent_nis[i]);
++	NInoClearDirty(ni);
++	NInoAttrListClearDirty(ni);
++	ntfs_inode_close(ni);
++	errno = err;
++	return (-1);
++}
++
+ /**
+  * ntfs_extent_inode_open - load an extent inode and attach it to its base
+  * @base_ni:	base ntfs inode
+@@ -1403,6 +1428,15 @@
+ 		return;
+ 
+ 	now = ntfs_current_time();
++	/*
++	 * This clock counts whole seconds. Many small files get into a folder
++	 * within one, so do not save its record, and its entry in the folder
++	 * above, again for each of them.
++	 */
++	if (mask == NTFS_UPDATE_MCTIME
++	    && ni->last_data_change_time == now
++	    && ni->last_mft_change_time == now)
++		return;
+ 	if (mask & NTFS_UPDATE_ATIME)
+ 		ni->last_access_time = now;
+ 	if (mask & NTFS_UPDATE_MTIME)
+--- a/libntfs-3g/lcnalloc.c
++++ b/libntfs-3g/lcnalloc.c
+@@ -1,6 +1,8 @@
+ /**
+  * lcnalloc.c - Cluster (de)allocation code. Originated from the Linux-NTFS project.
+  *
++ * Changed for Meridian File Manager in December 2026, see README.md of this copy
++ *
+  * Copyright (c) 2002-2004 Anton Altaparmakov
+  * Copyright (c) 2004 Yura Pakhuchiy
+  * Copyright (c) 2004-2008 Szabolcs Szakacsits
+@@ -87,30 +89,18 @@
+ }
+ 
+ /*
+- *		Unmark full zones when a cluster has been freed in a full zone
+- *
+- *	Next allocation will reuse the freed cluster
++ *		Count clusters that have been freed in vol->free_in_part
+  */
+ 
+-static void update_full_status(ntfs_volume *vol, LCN lcn)
++static void count_freed(ntfs_volume *vol, LCN lcn, s64 count)
+ {
+-	if (lcn >= vol->mft_zone_end) {
+-		if (vol->full_zones & ZONE_DATA1) {
+-			ntfs_cluster_update_zone_pos(vol, ZONE_DATA1, lcn);
+-			vol->full_zones &= ~ZONE_DATA1;
+-		}
+-	} else
+-		if (lcn < vol->mft_zone_start) {
+-			if (vol->full_zones & ZONE_DATA2) {
+-				ntfs_cluster_update_zone_pos(vol, ZONE_DATA2, lcn);
+-				vol->full_zones &= ~ZONE_DATA2;
+-			}
+-		} else {
+-			if (vol->full_zones & ZONE_MFT) {
+-				ntfs_cluster_update_zone_pos(vol, ZONE_MFT, lcn);
+-				vol->full_zones &= ~ZONE_MFT;
+-			}
+-		}
++	while (count > 0 && lcn < vol->nr_clusters) {
++		s64 in_part = min(count, NTFS_PART_CLUSTERS - lcn % NTFS_PART_CLUSTERS);
++
++		vol->free_in_part[lcn / NTFS_PART_CLUSTERS] += (u32)in_part;
++		lcn += in_part;
++		count -= in_part;
++	}
+ }
+  
+ static s64 max_empty_bit_range(unsigned char *buf, int size)
+@@ -247,6 +237,8 @@
+ 	u8 search_zone; /* 4: data2 (start) 1: mft (middle) 2: data1 (end) */
+ 	u8 done_zones = 0;
+ 	u8 has_guess, used_zone_pos;
++	u8 takes_all = 0; /* 0: only the largest gap in each buffer */
++	u32 *free_in_part;
+ 	int err = 0, rlpos, rlsize, buf_size;
+ 
+ 	ntfs_log_enter("Entering with count = 0x%llx, start_lcn = 0x%llx, "
+@@ -314,9 +306,14 @@
+ 	clusters = count;
+ 	rlpos = rlsize = 0;
+ 	while (1) {
+-			/* check whether we have exhausted the current zone */
+-		if (search_zone & vol->full_zones)
++			/* skip parts of the volume that have no space */
++		if (used_zone_pos && !vol->free_in_part[bmp_pos / NTFS_PART_CLUSTERS]) {
++			has_guess = takes_all;
++			bmp_pos += NTFS_PART_CLUSTERS - bmp_pos % NTFS_PART_CLUSTERS;
++			if (bmp_pos < zone_end)
++				continue;
+ 			goto zone_pass_done;
++		}
+ 		last_read_pos = bmp_pos >> 3;
+ 		br = ntfs_attr_pread(vol->lcnbmp_na, last_read_pos, 
+ 				     NTFS_LCNALLOC_BSIZE, buf);
+@@ -334,6 +331,8 @@
+ 		buf_size = (int)br << 3;
+ 		lcn = bmp_pos & 7;
+ 		bmp_pos &= ~7;
++		/* Nothing can be allocated beyond the end of the volume. */
++		buf_size = min(buf_size, vol->nr_clusters - bmp_pos);
+ 		writeback = 0;
+ 		
+ 		while (lcn < buf_size) {
+@@ -341,6 +340,10 @@
+ 			bit = 1 << (lcn & 7);
+ 			if (has_guess) {
+ 				if (*byte & bit) {
++					if (takes_all) {
++						lcn++;
++						continue;
++					}
+ 					has_guess = 0;
+ 					break;
+ 				}
+@@ -370,6 +373,9 @@
+ 			/* Allocate the bitmap bit. */
+ 			*byte |= bit;
+ 			writeback = 1;
++			free_in_part = &vol->free_in_part[(lcn + bmp_pos) / NTFS_PART_CLUSTERS];
++			if (*free_in_part)
++				(*free_in_part)--;
+ 			if (NVolFreeSpaceKnown(vol)) {
+ 				if (vol->free_clusters <= 0)
+ 					ntfs_log_error("Non-positive free"
+@@ -472,7 +478,11 @@
+ 		/* pass == 2 */
+ done_zones_check:
+ 		done_zones |= search_zone;
+-		vol->full_zones |= search_zone;
++		if (!takes_all && done_zones == ZONE_MFT + ZONE_DATA1 + ZONE_DATA2) {
++			ntfs_log_trace("Starting over for the smaller gaps.\n");
++			takes_all = has_guess = 1;
++			done_zones = 0;
++		}
+ 		if (done_zones < (ZONE_MFT + ZONE_DATA1 + ZONE_DATA2)) {
+ 			ntfs_log_trace("Switching zone.\n");
+ 			pass = 1;
+@@ -590,7 +600,6 @@
+ 			       (long long)rl->lcn, (long long)rl->length);
+ 
+ 		if (rl->lcn >= 0) { 
+-			update_full_status(vol,rl->lcn);
+ 			if (ntfs_bitmap_clear_run(vol->lcnbmp_na, rl->lcn, 
+ 						  rl->length)) {
+ 				ntfs_log_perror("Cluster deallocation failed "
+@@ -599,6 +608,7 @@
+ 						(long long)rl->length);
+ 				goto out;
+ 			}
++			count_freed(vol, rl->lcn, rl->length);
+ 			nr_freed += rl->length ; 
+ 		}
+ 	}
+@@ -629,7 +639,6 @@
+ 			       (long long)lcn, (long long)count);
+ 
+ 	if (lcn >= 0) { 
+-		update_full_status(vol,lcn);
+ 		if (ntfs_bitmap_clear_run(vol->lcnbmp_na, lcn, 
+ 						  count)) {
+ 			ntfs_log_perror("Cluster deallocation failed "
+@@ -638,6 +647,7 @@
+ 					(long long)count);
+ 				goto out;
+ 		}
++		count_freed(vol, lcn, count);
+ 		nr_freed += count; 
+ 	}
+ 	ret = 0;
+@@ -708,10 +718,10 @@
+ 
+ 	if (rl->lcn != LCN_HOLE) {
+ 		/* Do the actual freeing of the clusters in this run. */
+-		update_full_status(vol,rl->lcn + delta);
+ 		if (ntfs_bitmap_clear_run(vol->lcnbmp_na, rl->lcn + delta,
+ 					  to_free))
+ 			goto leave;
++		count_freed(vol, rl->lcn + delta, to_free);
+ 		nr_freed = to_free;
+ 	} 
+ 
+@@ -741,7 +751,6 @@
+ 			to_free = count;
+ 
+ 		if (rl->lcn != LCN_HOLE) {
+-			update_full_status(vol,rl->lcn);
+ 			if (ntfs_bitmap_clear_run(vol->lcnbmp_na, rl->lcn,
+ 					to_free)) {
+ 				// FIXME: Eeek! We need rollback! (AIA)
+@@ -749,6 +758,7 @@
+ 						__FUNCTION__);
+ 				goto out;
+ 			}
++			count_freed(vol, rl->lcn, to_free);
+ 			nr_freed += to_free;
+ 		}
+ 
+--- a/libntfs-3g/mft.c
++++ b/libntfs-3g/mft.c
+@@ -1,6 +1,8 @@
+ /**
+  * mft.c - Mft record handling code. Originated from the Linux-NTFS project.
+  *
++ * Changed for Meridian File Manager in December 2026, see README.md of this copy
++ *
+  * Copyright (c) 2000-2004 Anton Altaparmakov
+  * Copyright (c) 2004-2005 Richard Russon
+  * Copyright (c) 2004-2008 Szabolcs Szakacsits
+@@ -1271,7 +1273,7 @@
+ {
+ 	int ret = -1;
+ 	ntfs_attr *mft_na;
+-	s64 old_data_initialized, old_data_size;
++	s64 old_data_initialized, old_data_size, step;
+ 	ntfs_attr_search_ctx *ctx;
+ 	
+ 	ntfs_log_enter("Entering\n");
+@@ -1303,6 +1305,17 @@
+ 				(long long)mft_na->initialized_size);
+ 	}
+ 	
++	/*
++	 * Each extension also writes the start of the mft and its mirror, so
++	 * extend it by up to 16 mft records at once, like the allocation, but
++	 * not beyond what is allocated and what the mft bitmap covers.
++	 */
++	step = (s64)vol->mft_record_size << 4;
++	size = (size + step - 1) & ~(step - 1);
++	size = min(size, mft_na->allocated_size);
++	size = min(size, vol->mftbmp_na->initialized_size
++			<< (3 + vol->mft_record_size_bits));
++
+ 	old_data_initialized = mft_na->initialized_size;
+ 	old_data_size = mft_na->data_size;
+ 	
+@@ -1674,12 +1687,12 @@
+  * by the failed cluster allocation function when we tried to do the first
+  * allocation.
+  *
+- * No matter how many mft records we allocate, we initialize only the first
+- * allocated mft record, incrementing mft data size and initialized size
+- * accordingly, open an ntfs_inode for it and return it to the caller, unless
+- * there are less than 24 mft records, in which case we allocate and initialize
+- * mft records until we reach record 24 which we consider as the first free mft
+- * record for use by normal files.
++ * We initialize up to 16 mft records at once, as far as they are allocated and
++ * covered by the mft bitmap, incrementing mft data size and initialized size
++ * accordingly, open an ntfs_inode for the first one and return it to the
++ * caller, unless there are less than 24 mft records, in which case we allocate
++ * and initialize mft records until we reach record 24 which we consider as the
++ * first free mft record for use by normal files.
+  *
+  * If during any stage we overflow the initialized data in the mft bitmap, we
+  * extend the initialized size (and data size) by 8 bytes, allocating another
+--- a/libntfs-3g/volume.c
++++ b/libntfs-3g/volume.c
+@@ -1,6 +1,8 @@
+ /**
+  * volume.c - NTFS volume handling code. Originated from the Linux-NTFS project.
+  *
++ * Changed for Meridian File Manager in December 2026, see README.md of this copy
++ *
+  * Copyright (c) 2000-2006 Anton Altaparmakov
+  * Copyright (c) 2002-2009 Szabolcs Szakacsits
+  * Copyright (c) 2004-2005 Richard Russon
+@@ -599,7 +601,6 @@
+ 				"%s\n", strerror(errno));
+ 	
+ 	/* We now initialize the cluster allocator. */
+-	vol->full_zones = 0;
+ 	mft_zone_size = vol->nr_clusters >> 3;      /* 12.5% */
+ 
+ 	/* Setup the mft zone. */
+@@ -857,70 +858,6 @@
+ 	return errno ? -1 : 0;
+ }
+ 
+-/*
+- *		Make sure a LOGGED_UTILITY_STREAM attribute named "$TXF_DATA"
+- *	on the root directory is resident.
+- *	When it is non-resident, the partition cannot be mounted on Vista
+- *	(see http://support.microsoft.com/kb/974729)
+- *
+- *	We take care to avoid this situation, however this can be a
+- *	consequence of having used an older version (including older
+- *	Windows version), so we had better fix it.
+- *
+- *	Returns 0 if unneeded or successful
+- *		-1 if there was an error, explained by errno
+- */
+-
+-static int fix_txf_data(ntfs_volume *vol)
+-{
+-	void *txf_data;
+-	s64 txf_data_size;
+-	ntfs_inode *ni;
+-	ntfs_attr *na;
+-	int res;
+-
+-	res = 0;
+-	ntfs_log_debug("Loading root directory\n");
+-	ni = ntfs_inode_open(vol, FILE_root);
+-	if (!ni) {
+-		ntfs_log_perror("Failed to open root directory");
+-		res = -1;
+-	} else {
+-		/* Get the $TXF_DATA attribute */
+-		na = ntfs_attr_open(ni, AT_LOGGED_UTILITY_STREAM, TXF_DATA, 9);
+-		if (na) {
+-			if (NAttrNonResident(na)) {
+-				/*
+-				 * Fix the attribute by truncating, then
+-				 * rewriting it.
+-				 */
+-				ntfs_log_debug("Making $TXF_DATA resident\n");
+-				txf_data = ntfs_attr_readall(ni,
+-						AT_LOGGED_UTILITY_STREAM,
+-						TXF_DATA, 9, &txf_data_size);
+-				if (txf_data) {
+-					if (ntfs_attr_truncate(na, 0)
+-					    || (ntfs_attr_pwrite(na, 0,
+-						 txf_data_size, txf_data)
+-							!= txf_data_size))
+-						res = -1;
+-					ntfs_free(txf_data);
+-				}
+-			if (res)
+-				ntfs_log_error("Failed to make $TXF_DATA resident\n");
+-			else
+-				ntfs_log_error("$TXF_DATA made resident\n");
+-			}
+-			ntfs_attr_close(na);
+-		}
+-		if (ntfs_inode_close(ni)) {
+-			ntfs_log_perror("Failed to close root");
+-			res = -1;
+-		}
+-	}
+-	return (res);
+-}
+-
+ /**
+  * ntfs_device_mount - open ntfs volume
+  * @dev:	device to open
+@@ -1003,8 +940,11 @@
+ 	}
+ 	for (i = 0; (i < l) && (i < FILE_first_user); ++i)
+ 		if (ntfs_mft_record_check(vol, FILE_MFT + i,
+-				(MFT_RECORD*)(m2 + i*vol->mft_record_size)))
+-			goto error_exit;
++				(MFT_RECORD*)(m2 + i*vol->mft_record_size))) {
++			if (!(flags & (NTFS_MNT_RDONLY | NTFS_MNT_MAY_RDONLY)))
++				goto error_exit;
++			need_fallback_ro = TRUE;
++		}
+ 	ntfs_log_debug("Comparing $MFTMirr to $MFT...\n");
+ 		/* Windows 10 does not update the full $MFTMirr any more */
+ 	for (i = 0; (i < vol->mftmirr_size) && (i < FILE_first_user); ++i) {
+@@ -1036,7 +976,8 @@
+ 			}
+ 		}
+ 		mrec2 = (MFT_RECORD*)(m2 + i * vol->mft_record_size);
+-		if (mrec2->flags & MFT_RECORD_IN_USE) {
++		if ((mrec2->flags & MFT_RECORD_IN_USE)
++		    && !(flags & (NTFS_MNT_RDONLY | NTFS_MNT_MAY_RDONLY))) {
+ 			if (ntfs_is_baad_record(mrec2->magic)) {
+ 				ntfs_log_error("$MFTMirr error: Incomplete "
+ 						"multi sector transfer "
+@@ -1055,7 +996,9 @@
+ 		    || memcmp(mrec, mrec2, record_size)) {
+ 			ntfs_log_error("$MFTMirr does not match $MFT (record "
+ 				       "%d).\n", i);
+-			goto io_error_exit;
++			if (!(flags & (NTFS_MNT_RDONLY | NTFS_MNT_MAY_RDONLY)))
++				goto io_error_exit;
++			need_fallback_ro = TRUE;
+ 		}
+ 	}
+ 
+@@ -1318,11 +1261,6 @@
+ 					goto error_exit;
+ 			}
+ 		}
+-		/* make $TXF_DATA resident if present on the root directory */
+-		if (!(flags & NTFS_MNT_RDONLY) && !need_fallback_ro) {
+-			if (fix_txf_data(vol))
+-				goto error_exit;
+-		}
+ 	}
+ 	if (need_fallback_ro) {
+ 		NVolSetReadOnly(vol);
+@@ -1791,7 +1729,7 @@
+ 		goto err_out;
+ 	}
+ 	/* Set the volume flags. */
+-	vol->flags = c->flags = flags & VOLUME_FLAGS_MASK;
++	vol->flags = c->flags = (VOLUME_FLAGS)flags;
+ 	/* Write them to disk. */
+ 	ntfs_inode_mark_dirty(vol->vol_ni);
+ 	if (ntfs_inode_sync(vol->vol_ni))
+--- a/include/ntfs-3g/inode.h
++++ b/include/ntfs-3g/inode.h
+@@ -1,6 +1,8 @@
+ /*
+  * inode.h - Defines for NTFS inode handling. Originated from the Linux-NTFS project.
+  *
++ * Changed for Meridian File Manager in December 2026, see README.md of this copy
++ *
+  * Copyright (c) 2001-2004 Anton Altaparmakov
+  * Copyright (c) 2004-2007 Yura Pakhuchiy
+  * Copyright (c) 2004-2005 Richard Russon
+@@ -182,6 +184,7 @@
+ extern ntfs_inode *ntfs_inode_open(ntfs_volume *vol, const MFT_REF mref);
+ 
+ extern int ntfs_inode_close(ntfs_inode *ni);
++extern int ntfs_inode_close_or_discard(ntfs_inode *ni);
+ extern int ntfs_inode_close_in_dir(ntfs_inode *ni, ntfs_inode *dir_ni);
+ 
+ #if CACHE_NIDATA_SIZE
+--- a/include/ntfs-3g/layout.h
++++ b/include/ntfs-3g/layout.h
+@@ -1,6 +1,8 @@
+ /*
+  * layout.h - Ntfs on-disk layout structures.  Originated from the Linux-NTFS project.
+  *
++ * Changed for Meridian File Manager in December 2026, see README.md of this copy
++ *
+  * Copyright (c) 2000-2005 Anton Altaparmakov
+  * Copyright (c)      2005 Yura Pakhuchiy
+  * Copyright (c) 2005-2006 Szabolcs Szakacsits
+@@ -270,7 +272,7 @@
+  * index, that means an INDEX_ROOT and an INDEX_ALLOCATION with a name other
+  * than "$I30". It is unknown if it is limited to metadata files only.
+  */
+-typedef enum {
++typedef enum ENUM_OF(le16) {
+ 	MFT_RECORD_IN_USE		= const_cpu_to_le16(0x0001),
+ 	MFT_RECORD_IS_DIRECTORY		= const_cpu_to_le16(0x0002),
+ 	MFT_RECORD_IS_4			= const_cpu_to_le16(0x0004),
+@@ -638,7 +640,7 @@
+ /**
+  * enum ATTR_FLAGS - Attribute flags (16-bit).
+  */
+-typedef enum {
++typedef enum ENUM_OF(le16) {
+ 	ATTR_IS_COMPRESSED	= const_cpu_to_le16(0x0001),
+ 	ATTR_COMPRESSION_MASK	= const_cpu_to_le16(0x00ff),  /* Compression
+ 						method mask. Also, first
+@@ -717,7 +719,7 @@
+ /**
+  * enum RESIDENT_ATTR_FLAGS - Flags of resident attributes (8-bit).
+  */
+-typedef enum {
++typedef enum ENUM_OF(u8) {
+ 	RESIDENT_ATTR_IS_INDEXED = 0x01, /* Attribute is referenced in an index
+ 					    (has implications for deleting and
+ 					    modifying the attribute). */
+@@ -837,7 +839,7 @@
+ /**
+  * enum FILE_ATTR_FLAGS - File attribute flags (32-bit).
+  */
+-typedef enum {
++typedef enum ENUM_OF(le32) {
+ 	/*
+ 	 * These flags are only present in the STANDARD_INFORMATION attribute
+ 	 * (in the field file_attributes).
+@@ -1073,7 +1075,7 @@
+  * enum FILE_NAME_TYPE_FLAGS - Possible namespaces for filenames in ntfs.
+  * (8-bit).
+  */
+-typedef enum {
++typedef enum ENUM_OF(u8) {
+ 	FILE_NAME_POSIX			= 0x00,
+ 		/* This is the largest namespace. It is case sensitive and
+ 		   allows all Unicode characters except for: '\0' and '/'.
+@@ -1426,7 +1428,7 @@
+ /**
+  * enum ACE_TYPES - The predefined ACE types (8-bit, see below).
+  */
+-typedef enum {
++typedef enum ENUM_OF(u8) {
+ 	ACCESS_MIN_MS_ACE_TYPE		= 0,
+ 	ACCESS_ALLOWED_ACE_TYPE		= 0,
+ 	ACCESS_DENIED_ACE_TYPE		= 1,
+@@ -1481,7 +1483,7 @@
+  * FAILED_ACCESS_ACE_FLAG is only used with system audit and alarm ACE types
+  * to indicate that a message is generated (in Windows!) for failed accesses.
+  */
+-typedef enum {
++typedef enum ENUM_OF(u8) {
+ 	/* The inheritance flags. */
+ 	OBJECT_INHERIT_ACE		= 0x01,
+ 	CONTAINER_INHERIT_ACE		= 0x02,
+@@ -1795,7 +1797,7 @@
+  *	and all pointer fields are expressed as offsets from the
+  *	beginning of the security descriptor.
+  */
+-typedef enum {
++typedef enum ENUM_OF(le16) {
+ 	SE_OWNER_DEFAULTED		= const_cpu_to_le16(0x0001),
+ 	SE_GROUP_DEFAULTED		= const_cpu_to_le16(0x0002),
+ 	SE_DACL_PRESENT			= const_cpu_to_le16(0x0004),
+@@ -2024,7 +2026,7 @@
+ /**
+  * enum VOLUME_FLAGS - Possible flags for the volume (16-bit).
+  */
+-typedef enum {
++typedef enum ENUM_OF(le16) {
+ 	VOLUME_IS_DIRTY			= const_cpu_to_le16(0x0001),
+ 	VOLUME_RESIZE_LOG_FILE		= const_cpu_to_le16(0x0002),
+ 	VOLUME_UPGRADE_ON_MOUNT		= const_cpu_to_le16(0x0004),
+@@ -2065,7 +2067,7 @@
+ /**
+  * enum INDEX_HEADER_FLAGS - Index header flags (8-bit).
+  */
+-typedef enum {
++typedef enum ENUM_OF(u8) {
+ 	/* When index header is in an index root attribute: */
+ 	SMALL_INDEX	= 0, /* The index is small enough to fit inside the
+ 				index root attribute and there is no index
+@@ -2293,7 +2295,7 @@
+ /**
+  * enum INDEX_ENTRY_FLAGS - Index entry flags (16-bit).
+  */
+-typedef enum {
++typedef enum ENUM_OF(le16) {
+ 	INDEX_ENTRY_NODE = const_cpu_to_le16(1), /* This entry contains a
+ 					sub-node, i.e. a reference to an index
+ 					block in form of a virtual cluster
+@@ -2504,7 +2506,7 @@
+ /**
+  * enum EA_FLAGS - Extended attribute flags (8-bit).
+  */
+-typedef enum {
++typedef enum ENUM_OF(u8) {
+ 	NEED_EA	= 0x80,		/* Indicate that the file to which the EA
+ 				   belongs cannot be interpreted without
+ 				   understanding the associated extended
+@@ -2694,7 +2696,7 @@
+ 
+ typedef EFS_DF_CERTIFICATE_THUMBPRINT_HEADER EFS_DF_CERT_THUMBPRINT_HEADER;
+ 
+-typedef enum {
++typedef enum ENUM_OF(le64) {
+ 	INTX_SYMBOLIC_LINK =
+ 		const_cpu_to_le64(0x014B4E4C78746E49ULL), /* "IntxLNK\1" */
+ 	INTX_CHARACTER_DEVICE =
+--- a/include/ntfs-3g/logfile.h
++++ b/include/ntfs-3g/logfile.h
+@@ -1,6 +1,8 @@
+ /*
+  * logfile.h - Exports for $LogFile handling.  Originated from the Linux-NTFS project.
+  *
++ * Changed for Meridian File Manager in December 2026, see README.md of this copy
++ *
+  * Copyright (c) 2000-2005 Anton Altaparmakov
+  * Copyright (c) 2016      Jean-Pierre Andre
+  *
+@@ -335,7 +337,7 @@
+  *
+  * (Or is it log record pages?)
+  */
+-typedef enum {
++typedef enum ENUM_OF(le16) {
+ 	LOG_RECORD_MULTI_PAGE = const_cpu_to_le16(0x0001),	/* ??? */
+ 		/* The flags below were introduced in Windows 10 */
+ 	LOG_RECORD_DELETING =	const_cpu_to_le16(0x0002),
+--- a/include/ntfs-3g/volume.h
++++ b/include/ntfs-3g/volume.h
+@@ -1,6 +1,8 @@
+ /*
+  * volume.h - Exports for NTFS volume handling. Originated from the Linux-NTFS project.
+  *
++ * Changed for Meridian File Manager in December 2026, see README.md of this copy
++ *
+  * Copyright (c) 2000-2004 Anton Altaparmakov
+  * Copyright (c) 2004-2005 Richard Russon
+  * Copyright (c) 2005-2006 Yura Pakhuchiy
+@@ -69,6 +71,9 @@
+ };
+ typedef unsigned long ntfs_mount_flags;
+ 
++/* The size of the parts in vol->free_in_part. 256 KB of $Bitmap have so many bits. */
++#define NTFS_PART_CLUSTERS (256 * 1024 * 8)
++
+ /**
+  * enum ntfs_mounted_flags -
+  *
+@@ -204,7 +209,13 @@
+ 
+ 	/* Variables used by the cluster and mft allocators. */
+ 	u8 mft_zone_multiplier;	/* Initial mft zone multiplier. */
+-	u8 full_zones;		/* cluster zones which are full */
++	u32 *free_in_part;	/* For each NTFS_PART_CLUSTERS clusters: at least
++				   so many of them are free. Belongs to the
++				   program. The search for new clusters skips
++				   parts with 0. It can still find some there,
++				   because it first looks behind the last
++				   cluster of the file, and may read a little
++				   past the end of a part. */
+ 	s64 mft_data_pos;	/* Mft record number at which to allocate the
+ 				   next mft record. */
+ 	LCN mft_zone_start;	/* First cluster of the mft zone. */

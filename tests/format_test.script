@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Plays through formatting. See ui_test.cpp for the words, and test_format_screens in run.sh for the drives.
+
+# Gives up at each step. Nothing has changed.
+wait Down White shot:format-menu A title:Format_USB1: shot:format-choice B
+White A A title:Drive_name_(capitals_only) B
+White A A Start title:Erase_entire_drive? shot:format-warning B
+White A A Start title:Erase_entire_drive? A                      # the cursor starts on "Cancel"
+drive:USB1:_M_FAT32,_FAT32 exists:USB1:/Games
+
+# exFAT with the old name, while the right panel shows a folder of the drive. That one goes back to the drives.
+Right Down A Down A Left
+White A Down A shot:format-name Start Down shot:format-erase A title:Format_USB1: shot:format-done A
+drive:USB1:_M_FAT32,_exFAT gone:USB1:/Games shot:format-drives
+
+# FAT32 with a new name. All letters are capitals.
+White A A X X X X X X X X A Y Down A Start Down A A
+drive:USB1:_Q_A,_FAT32
+
+# Pulled out in the middle.
+pull:USB1::60 White A A Start Down A title:Format_USB1: shot:format-pulled A
+absent:USB1:
+
+# The longest warnings.
+plug:USB2: wait ready:USB2: Down White A A Start shot:format-xbox title:Erase_entire_drive? B unplug:USB2:
+plug:USB3: wait ready:USB3: Down Down Down Down White A A Start shot:format-many title:Erase_entire_drive?
+text:USB6:_WWWWWWWWWW4,_FAT32,_3.0_KB_used text:and_1_more_drive text:and_2_unreadable_partitions
+Down A A drive:USB6:_WWWWWWWWWW4,_FAT32 absent:USB3: absent:USB4: absent:USB5: unplug:USB6:
+
+# A drive with nothing on it that could be opened.
+plug:USB4: wait ready:USB4: Down A shot:format-hint A
+White A A Start title:Erase_entire_drive? shot:format-blank Down A A
+drive:USB4:_USB_DRIVE,_FAT32
+
+# Pulled out while the warning is shown.
+White A A Start unplug:USB4: title:Erase_entire_drive? Down A shot:format-gone text:Drive_was_removed._The_drive_may_have_to_be_formatted A
+
+# Only exFAT is possible with 20 MB. Its name may have small letters. The left stick and White switch between them.
+plug:USB5: wait ready:USB5: Down White A shot:format-small text:Only_exFAT_is_possible._Few_other_Xbox_programs_read_it. B
+White A A X X X X X X X X X X X LS A LS A White A shot:format-shift White A Start Down A A
+drive:USB5:_QqQq,_exFAT
+unplug:USB5:
+B A closed

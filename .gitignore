@@ -1,0 +1,10 @@
+bin/
+*.iso
+*.obj
+*.lib
+*.exe
+*.pdb
+*.d
+tests/build/
+__pycache__/
+program.done
