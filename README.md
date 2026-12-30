@@ -2,6 +2,8 @@
 
 A modernized file manager for the original Xbox, with improved USB flash drive compatibility and write speeds. Modeled after XBMC4Gamers, with many QoL improvements.
 
+Tested extensively on a modded v1.6 Xbox.
+
 <img src="docs/drives.png" alt="Screen1" width="400">
 
 ## Features
